@@ -44,18 +44,42 @@ Automatically trashes promotional, social, and marketing emails while preserving
 
 ---
 
-## Step 2 — Install dependencies
+## Step 2 — Set up a virtual environment
+
+A virtual environment keeps the project's dependencies isolated from your system Python.
 
 ```bash
-pip install google-auth google-auth-oauthlib google-auth-httplib2 google-api-python-client
+cd gmail-cleanup
+
+# Create the virtual environment
+python3 -m venv .venv
+
+# Activate it (run this each time you open a new terminal)
+source .venv/bin/activate
+```
+
+Your terminal prompt will change to show `(.venv)` confirming it's active.
+
+To deactivate when you're done:
+```bash
+deactivate
 ```
 
 ---
 
-## Step 3 — Dry run first (preview, no deletes)
+## Step 3 — Install dependencies
+
+With the virtual environment activated:
 
 ```bash
-cd /Users/mplicinski/dev/scripts/gmail-cleanup
+pip install -r requirements.txt
+```
+
+---
+
+## Step 4 — Dry run first (preview, no deletes)
+
+```bash
 python gmail_cleanup.py
 ```
 
@@ -70,7 +94,7 @@ After this first login, a `token.pickle` file is saved locally so you won't need
 
 ---
 
-## Step 4 — Actually delete
+## Step 5 — Actually delete
 
 ```bash
 python gmail_cleanup.py --delete
