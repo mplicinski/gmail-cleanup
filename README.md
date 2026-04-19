@@ -1,0 +1,107 @@
+# Gmail Cleanup Script
+
+Automatically trashes promotional, social, and marketing emails while preserving anything starred or marked important.
+
+---
+
+## Step 1 — Create Google Cloud credentials
+
+### 1a. Enable the Gmail API
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) and make sure your project is selected in the dropdown at the top
+2. In the left sidebar click **APIs & Services** → **Library**
+3. Search for `Gmail API` and press Enter
+4. Click the **Gmail API** result, then click the blue **Enable** button
+
+### 1b. Configure the OAuth Consent Screen
+
+*(Required before you can create credentials)*
+
+1. Left sidebar → **APIs & Services** → **OAuth consent screen**
+2. Select **External**, click **Create**
+3. Fill in the required fields:
+   - **App name**: anything, e.g. `Gmail Cleanup`
+   - **User support email**: your Gmail address
+   - **Developer contact email**: your Gmail address
+4. Click **Save and Continue**
+5. On the **Scopes** page — don't add anything, just click **Save and Continue**
+6. On the **Test users** page:
+   - Click **+ Add Users**
+   - Enter your Gmail address
+   - Click **Save and Continue**
+7. Click **Back to Dashboard**
+
+### 1c. Create OAuth Credentials
+
+1. Left sidebar → **APIs & Services** → **Credentials**
+2. Click **+ Create Credentials** (at the top) → **OAuth client ID**
+3. For **Application type**, select **Desktop app**
+4. Give it any name (e.g. `Gmail Cleanup Desktop`)
+5. Click **Create**
+6. A dialog appears — click **Download JSON**
+7. Rename the downloaded file to exactly `credentials.json`
+8. Move it into this folder (`gmail-cleanup/`)
+
+---
+
+## Step 2 — Install dependencies
+
+```bash
+pip install google-auth google-auth-oauthlib google-auth-httplib2 google-api-python-client
+```
+
+---
+
+## Step 3 — Dry run first (preview, no deletes)
+
+```bash
+cd /Users/mplicinski/dev/scripts/gmail-cleanup
+python gmail_cleanup.py
+```
+
+A browser tab will open automatically asking you to sign in with Google.
+
+- You may see a warning **"Google hasn't verified this app"** — this is expected since it's your own personal app. Click **Advanced** → **Go to Gmail Cleanup (unsafe)** to proceed
+- Grant the requested permissions
+- The browser will say "The authentication flow has completed" — you can close it
+- Back in the terminal the script will run the dry-run preview
+
+After this first login, a `token.pickle` file is saved locally so you won't need to authorize again.
+
+---
+
+## Step 4 — Actually delete
+
+```bash
+python gmail_cleanup.py --delete
+```
+
+Emails are moved to **Trash**, not permanently deleted. Gmail auto-purges trash after 30 days, or you can go to Gmail → Trash → Empty Trash to do it immediately.
+
+---
+
+## Options
+
+| Flag | Description |
+|------|-------------|
+| `--delete` | Actually trash emails (omit for dry run) |
+| `--batch-size N` | Max emails per query category (default 1000, use 0 for unlimited) |
+| `--skip-safe-check` | Skip per-message label check — faster but won't double-check for important labels |
+
+---
+
+## What gets deleted
+
+| Category | Gmail query used |
+|----------|-----------------|
+| Promotions | `category:promotions` |
+| Social | `category:social` |
+| Updates / newsletters | `category:updates` |
+| Marketing (unsubscribe link) | `unsubscribe` |
+| Forums | `category:forums` |
+
+## What is always kept
+
+- Starred emails
+- Emails marked Important
+- Anything already in Trash
