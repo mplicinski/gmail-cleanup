@@ -2,6 +2,8 @@
 
 Automatically trashes promotional, social, and marketing emails while preserving anything starred or marked important.
 
+> **Note on credentials:** Each user needs to create their own Google Cloud project and credentials. This is standard practice for personal Gmail tools — it keeps your email access under your own Google account and avoids the need for app-wide Google verification.
+
 ---
 
 ## Step 1 — Create Google Cloud credentials
@@ -24,7 +26,11 @@ Automatically trashes promotional, social, and marketing emails while preserving
    - **User support email**: your Gmail address
    - **Developer contact email**: your Gmail address
 4. Click **Save and Continue**
-5. On the **Scopes** page — don't add anything, just click **Save and Continue**
+5. On the **Scopes** page, click **Add or Remove Scopes**
+   - Scroll to the bottom of the panel and find the **Manually add scopes** text box
+   - Paste in: `https://www.googleapis.com/auth/gmail.modify`
+   - Click **Add to Table**, then **Update**
+   - Click **Save and Continue**
 6. On the **Test users** page:
    - Click **+ Add Users**
    - Enter your Gmail address
@@ -129,3 +135,25 @@ Emails are moved to **Trash**, not permanently deleted. Gmail auto-purges trash 
 - Starred emails
 - Emails marked Important
 - Anything already in Trash
+
+---
+
+## Troubleshooting
+
+**"Access blocked: app has not completed the Google verification process"**
+
+This means the `gmail.modify` scope wasn't added to your OAuth consent screen. Fix:
+1. Go to **APIs & Services** → **OAuth consent screen** → **Edit App**
+2. Navigate to the **Scopes** page
+3. Click **Add or Remove Scopes**
+4. Scroll to the bottom and find the **Manually add scopes** text box
+5. Paste `https://www.googleapis.com/auth/gmail.modify` and click **Add to Table**
+6. Click **Update** → **Save and Continue** through the rest
+
+**"Google hasn't verified this app" warning**
+
+This is expected for personal apps. Click **Advanced** → **Go to [app name] (unsafe)** to proceed. Since you created the app yourself and are the only user, this is safe.
+
+**Gmail API not showing scopes in the scope picker**
+
+If you can't find Gmail scopes when browsing, use the **Manually add scopes** text box (at the bottom of the Add or Remove Scopes panel) and paste the scope URL directly.
