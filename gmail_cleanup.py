@@ -7,9 +7,9 @@ Setup:
   Place credentials.json (from Google Cloud Console) in the same directory.
 
 Usage:
-  python gmail_cleanup.py            # dry run (preview only, no deletes)
-  python gmail_cleanup.py --delete   # actually delete
-  python gmail_cleanup.py --delete --batch-size 500
+  python gmail_cleanup.py                    # dry run (preview only, no deletes)
+  python gmail_cleanup.py --delete           # trash all junk categories
+  python gmail_cleanup.py --delete --include-inbox  # also clean primary inbox
 """
 
 import argparse
@@ -21,31 +21,28 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 
 # ── Scopes ────────────────────────────────────────────────────────────────────
-# gmail.modify lets us trash messages. Use gmail.readonly for dry-run-only mode.
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 
-# ── What to delete ────────────────────────────────────────────────────────────
+# ── Queries run by default (all mail, not just inbox) ─────────────────────────
 DELETE_QUERIES = [
-    # Gmail's built-in Promotions category
-    "category:promotions",
-    # Gmail's built-in Social category
-    "category:social",
-    # Gmail's built-in Updates category (newsletters, notifications)
-    "category:updates",
-    # Emails containing unsubscribe links (strong signal of marketing mail)
-    "unsubscribe -is:starred",
-    # Forum/list emails
-    "category:forums",
+    ("Promotions",          "category:promotions"),
+    ("Social",              "category:social"),
+    ("Updates",             "category:updates"),
+    ("Forums",              "category:forums"),
+    ("Marketing (unsub)",   "unsubscribe"),
 ]
 
-# ── What to NEVER delete (safety net) ─────────────────────────────────────────
-# Messages matching any of these are skipped even if a delete query matched them.
-SAFE_LABELS = {"STARRED", "IMPORTANT", "INBOX"}  # INBOX = Primary tab
-SAFE_QUERY_EXCLUSIONS = [
-    # These are appended as exclusions to each delete query automatically.
-    "-is:starred",
-    "-label:important",
+# ── Queries run only with --include-inbox ─────────────────────────────────────
+# Targets promotional/marketing emails that landed in the Primary inbox tab.
+INBOX_QUERIES = [
+    ("Inbox – Promotions",  "in:inbox category:promotions"),
+    ("Inbox – Updates",     "in:inbox category:updates"),
+    ("Inbox – Marketing",   "in:inbox unsubscribe"),
 ]
+
+# ── Safety exclusions appended to every query ─────────────────────────────────
+# Starred and Important emails are never touched regardless of category.
+SAFE_QUERY_EXCLUSIONS = "-is:starred -label:important -in:trash"
 
 
 def authenticate():
@@ -74,8 +71,12 @@ def authenticate():
     return build("gmail", "v1", credentials=creds)
 
 
-def get_message_ids(service, query, max_results=None):
-    """Return all message IDs matching a Gmail search query."""
+def build_query(base_query):
+    return f"({base_query}) {SAFE_QUERY_EXCLUSIONS}"
+
+
+def get_message_ids(service, query):
+    """Return all message IDs matching a Gmail search query (handles pagination)."""
     ids = []
     page_token = None
     while True:
@@ -86,32 +87,41 @@ def get_message_ids(service, query, max_results=None):
         messages = result.get("messages", [])
         ids.extend(m["id"] for m in messages)
         page_token = result.get("nextPageToken")
-        if not page_token or (max_results and len(ids) >= max_results):
+        if not page_token:
             break
-    return ids[:max_results] if max_results else ids
-
-
-def is_safe(service, msg_id):
-    """Return True if a message has any label that marks it as important."""
-    msg = service.users().messages().get(
-        userId="me", id=msg_id, format="minimal"
-    ).execute()
-    labels = set(msg.get("labelIds", []))
-    return bool(labels & SAFE_LABELS)
+    return ids
 
 
 def trash_batch(service, ids):
-    """Move a list of message IDs to trash using batchModify (faster than individual calls)."""
+    """Move up to 1000 message IDs to trash in one API call."""
     service.users().messages().batchModify(
         userId="me",
         body={"ids": ids, "addLabelIds": ["TRASH"], "removeLabelIds": []},
     ).execute()
 
 
-def build_query(base_query):
-    """Add safety exclusions to a base query."""
-    exclusions = " ".join(SAFE_QUERY_EXCLUSIONS)
-    return f"({base_query}) {exclusions} -in:trash"
+def process_query(service, label, base_query, do_delete):
+    query = build_query(base_query)
+    print(f"\n[{label}]")
+    print(f"  Query: {query}")
+    print(f"  Fetching messages…", end="", flush=True)
+
+    ids = get_message_ids(service, query)
+    print(f" found {len(ids):,}")
+
+    if not ids or not do_delete:
+        return len(ids), 0
+
+    trashed = 0
+    chunk_size = 1000  # batchModify API limit
+    for i in range(0, len(ids), chunk_size):
+        chunk = ids[i : i + chunk_size]
+        trash_batch(service, chunk)
+        trashed += len(chunk)
+        print(f"  Trashed {trashed:,}/{len(ids):,}…")
+        time.sleep(0.3)
+
+    return len(ids), trashed
 
 
 def main():
@@ -119,83 +129,45 @@ def main():
     parser.add_argument(
         "--delete",
         action="store_true",
-        help="Actually delete (trash) emails. Without this flag, only a preview is shown.",
+        help="Actually trash emails. Without this flag only a preview count is shown.",
     )
     parser.add_argument(
-        "--batch-size",
-        type=int,
-        default=1000,
-        help="Max emails to process per query (default: 1000). Use 0 for unlimited.",
-    )
-    parser.add_argument(
-        "--skip-safe-check",
+        "--include-inbox",
         action="store_true",
-        help="Skip per-message safety label check (faster but less safe).",
+        help="Also clean promotional/marketing emails from the Primary inbox tab.",
     )
     args = parser.parse_args()
 
-    max_per_query = args.batch_size if args.batch_size > 0 else None
-
     print("Authenticating with Gmail…")
     service = authenticate()
-    print("Authenticated.\n")
+    print("Authenticated.")
 
     if not args.delete:
-        print("*** DRY RUN — no emails will be deleted. Pass --delete to actually delete. ***\n")
+        print("\n*** DRY RUN — no emails will be deleted. Pass --delete to actually delete. ***")
+
+    queries = list(DELETE_QUERIES)
+    if args.include_inbox:
+        queries += INBOX_QUERIES
 
     total_found = 0
-    total_deleted = 0
+    total_trashed = 0
 
-    for base_query in DELETE_QUERIES:
-        query = build_query(base_query)
-        print(f"Searching: {query}")
-        ids = get_message_ids(service, query, max_results=max_per_query)
-        print(f"  Found {len(ids)} messages")
-        total_found += len(ids)
+    for label, base_query in queries:
+        found, trashed = process_query(service, label, base_query, args.delete)
+        total_found += found
+        total_trashed += trashed
 
-        if not ids or not args.delete:
-            continue
-
-        # Filter out safe messages if requested
-        to_delete = []
-        if args.skip_safe_check:
-            to_delete = ids
-        else:
-            print(f"  Checking {len(ids)} messages for important labels…", end="", flush=True)
-            skipped = 0
-            for msg_id in ids:
-                if is_safe(service, msg_id):
-                    skipped += 1
-                else:
-                    to_delete.append(msg_id)
-                # Rate limit: Gmail API allows ~250 quota units/second
-                time.sleep(0.005)
-            print(f" done. Skipping {skipped} important messages.")
-
-        if not to_delete:
-            print("  Nothing to delete after safety check.")
-            continue
-
-        # Trash in chunks of 1000 (API limit for batchModify)
-        chunk_size = 1000
-        for i in range(0, len(to_delete), chunk_size):
-            chunk = to_delete[i : i + chunk_size]
-            trash_batch(service, chunk)
-            total_deleted += len(chunk)
-            print(f"  Trashed {min(i + chunk_size, len(to_delete))}/{len(to_delete)}…")
-            time.sleep(0.5)  # brief pause between batches
-
-        print(f"  Done with this query.\n")
-
-    print("─" * 50)
+    print("\n" + "─" * 50)
     if args.delete:
-        print(f"Total found:   {total_found}")
-        print(f"Total trashed: {total_deleted}")
-        print("\nEmails are in Trash (not permanently deleted yet).")
-        print("Gmail auto-purges trash after 30 days, or you can empty it manually.")
+        print(f"Total found:   {total_found:,}")
+        print(f"Total trashed: {total_trashed:,}")
+        print("\nEmails are in Trash — not permanently deleted.")
+        print("Gmail auto-purges trash after 30 days, or empty it manually via Gmail → Trash → Empty Trash.")
     else:
-        print(f"DRY RUN complete. Would process ~{total_found} messages.")
+        print(f"DRY RUN complete. Would trash ~{total_found:,} emails.")
         print("Run with --delete to actually trash them.")
+        if not args.include_inbox:
+            print("Run with --include-inbox to also clean the Primary inbox tab.")
 
 
 if __name__ == "__main__":
