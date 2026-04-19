@@ -25,29 +25,35 @@ from google.auth.transport.requests import Request
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 
 # ── Category definitions ───────────────────────────────────────────────────────
-# Each entry: (key, label, query, include_by_default)
+# Each entry: (key, label, query, include_by_default, safety_exclusions)
+# safety_exclusions overrides the default SAFE_QUERY_EXCLUSIONS for that category.
+#
 # Travel is excluded by default — it contains real itineraries worth keeping.
 # Purchases is excluded by default — it contains real receipts.
+#
+# Promotions uses a relaxed safety filter (no -label:important) because Gmail
+# incorrectly auto-marks virtually all promotional emails as Important, which
+# causes the default filter to block every single one from being deleted.
+# Starred emails are still always protected.
 ALL_CATEGORIES = [
-    ("promotions",  "Promotions",           "category:promotions",                          True),
-    ("social",      "Social",               "category:social",                              True),
-    ("updates",     "Updates",              "category:updates",                             True),
-    ("forums",      "Forums",               "category:forums",                              True),
-    ("marketing",   "Marketing (unsub)",    "unsubscribe",                                  True),
-    # Targeted noise within specific senders — safe regardless of category label
-    ("twitter",     "Twitter notifications","from:twitter.com",                             True),
-    ("linkedin",    "LinkedIn notifications","from:linkedin.com OR from:e.linkedin.com",    True),
-    ("duolingo",    "Duolingo",             "from:duolingo.com",                            True),
+    ("promotions",  "Promotions",            "category:promotions",                         True,  "-is:starred -in:trash"),
+    ("social",      "Social",                "category:social",                             True,  None),
+    ("updates",     "Updates",               "category:updates",                            True,  None),
+    ("forums",      "Forums",                "category:forums",                             True,  None),
+    ("marketing",   "Marketing (unsub)",     "unsubscribe",                                 True,  None),
+    ("twitter",     "Twitter notifications", "from:twitter.com",                            True,  None),
+    ("linkedin",    "LinkedIn notifications","from:linkedin.com OR from:e.linkedin.com",    True,  None),
+    ("duolingo",    "Duolingo",              "from:duolingo.com",                           True,  None),
     # Inbox-targeted (off by default, enable with --include-inbox or --categories)
-    ("inbox-promo", "Inbox – Promotions",   "in:inbox category:promotions",                 False),
-    ("inbox-upd",   "Inbox – Updates",      "in:inbox category:updates",                    False),
-    ("inbox-mkt",   "Inbox – Marketing",    "in:inbox unsubscribe",                         False),
+    ("inbox-promo", "Inbox – Promotions",    "in:inbox category:promotions",                False, "-is:starred -in:trash"),
+    ("inbox-upd",   "Inbox – Updates",       "in:inbox category:updates",                   False, None),
+    ("inbox-mkt",   "Inbox – Marketing",     "in:inbox unsubscribe",                        False, None),
     # Careful categories — off by default
-    ("travel",      "Travel",               "category:travel",                              False),
-    ("purchases",   "Purchases",            "category:purchases",                           False),
+    ("travel",      "Travel",                "category:travel",                             False, None),
+    ("purchases",   "Purchases",             "category:purchases",                          False, None),
 ]
 
-# ── Safety exclusions appended to every query ─────────────────────────────────
+# ── Default safety exclusions appended to every query ─────────────────────────
 SAFE_QUERY_EXCLUSIONS = "-is:starred -label:important -in:trash"
 
 
@@ -77,8 +83,9 @@ def authenticate():
     return build("gmail", "v1", credentials=creds)
 
 
-def build_query(base_query):
-    return f"({base_query}) {SAFE_QUERY_EXCLUSIONS}"
+def build_query(base_query, safety_exclusions=None):
+    exclusions = safety_exclusions if safety_exclusions is not None else SAFE_QUERY_EXCLUSIONS
+    return f"({base_query}) {exclusions}"
 
 
 def get_message_ids(service, query):
@@ -106,8 +113,8 @@ def trash_batch(service, ids):
     ).execute()
 
 
-def process_query(service, label, base_query, do_delete):
-    query = build_query(base_query)
+def process_query(service, label, base_query, do_delete, safety_exclusions=None):
+    query = build_query(base_query, safety_exclusions)
     print(f"\n[{label}]")
     print(f"  Query: {query}")
     print(f"  Fetching messages…", end="", flush=True)
@@ -159,7 +166,7 @@ def main():
         print("\nAvailable categories:\n")
         print(f"  {'KEY':<16} {'DEFAULT':<10} DESCRIPTION")
         print(f"  {'-'*16} {'-'*10} {'-'*30}")
-        for key, label, _, default in ALL_CATEGORIES:
+        for key, label, _, default, _ in ALL_CATEGORIES:
             flag = "yes" if default else "no"
             print(f"  {key:<16} {flag:<10} {label}")
         print("\nPass keys to --categories to target specific ones, e.g.:")
@@ -169,17 +176,17 @@ def main():
     # Build the list of categories to run
     if args.categories:
         key_set = set(args.categories)
-        selected = [(k, l, q, d) for k, l, q, d in ALL_CATEGORIES if k in key_set]
-        unknown = key_set - {k for k, *_ in ALL_CATEGORIES}
+        selected = [c for c in ALL_CATEGORIES if c[0] in key_set]
+        unknown = key_set - {c[0] for c in ALL_CATEGORIES}
         if unknown:
             print(f"Unknown category keys: {', '.join(unknown)}")
             print("Run with --list-categories to see valid keys.")
             return
     else:
-        selected = [(k, l, q, d) for k, l, q, d in ALL_CATEGORIES if d]
+        selected = [c for c in ALL_CATEGORIES if c[3]]
         if args.include_inbox:
             inbox_keys = {"inbox-promo", "inbox-upd", "inbox-mkt"}
-            selected += [(k, l, q, d) for k, l, q, d in ALL_CATEGORIES if k in inbox_keys]
+            selected += [c for c in ALL_CATEGORIES if c[0] in inbox_keys]
 
     print("Authenticating with Gmail…")
     service = authenticate()
@@ -191,8 +198,8 @@ def main():
     total_found = 0
     total_trashed = 0
 
-    for key, label, base_query, _ in selected:
-        found, trashed = process_query(service, label, base_query, args.delete)
+    for key, label, base_query, _, safety_exclusions in selected:
+        found, trashed = process_query(service, label, base_query, args.delete, safety_exclusions)
         total_found += found
         total_trashed += trashed
 
