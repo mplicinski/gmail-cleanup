@@ -7,9 +7,11 @@ Setup:
   Place credentials.json (from Google Cloud Console) in the same directory.
 
 Usage:
-  python gmail_cleanup.py                    # dry run (preview only, no deletes)
-  python gmail_cleanup.py --delete           # trash all junk categories
+  python gmail_cleanup.py                         # dry run, all default categories
+  python gmail_cleanup.py --delete                # trash all default categories
   python gmail_cleanup.py --delete --include-inbox  # also clean primary inbox
+  python gmail_cleanup.py --delete --categories social promotions  # specific categories only
+  python gmail_cleanup.py --list-categories       # show all available categories
 """
 
 import argparse
@@ -20,28 +22,32 @@ from googleapiclient.discovery import build
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 
-# ── Scopes ────────────────────────────────────────────────────────────────────
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 
-# ── Queries run by default (all mail, not just inbox) ─────────────────────────
-DELETE_QUERIES = [
-    ("Promotions",          "category:promotions"),
-    ("Social",              "category:social"),
-    ("Updates",             "category:updates"),
-    ("Forums",              "category:forums"),
-    ("Marketing (unsub)",   "unsubscribe"),
-]
-
-# ── Queries run only with --include-inbox ─────────────────────────────────────
-# Targets promotional/marketing emails that landed in the Primary inbox tab.
-INBOX_QUERIES = [
-    ("Inbox – Promotions",  "in:inbox category:promotions"),
-    ("Inbox – Updates",     "in:inbox category:updates"),
-    ("Inbox – Marketing",   "in:inbox unsubscribe"),
+# ── Category definitions ───────────────────────────────────────────────────────
+# Each entry: (key, label, query, include_by_default)
+# Travel is excluded by default — it contains real itineraries worth keeping.
+# Purchases is excluded by default — it contains real receipts.
+ALL_CATEGORIES = [
+    ("promotions",  "Promotions",           "category:promotions",                          True),
+    ("social",      "Social",               "category:social",                              True),
+    ("updates",     "Updates",              "category:updates",                             True),
+    ("forums",      "Forums",               "category:forums",                              True),
+    ("marketing",   "Marketing (unsub)",    "unsubscribe",                                  True),
+    # Targeted noise within specific senders — safe regardless of category label
+    ("twitter",     "Twitter notifications","from:twitter.com",                             True),
+    ("linkedin",    "LinkedIn notifications","from:linkedin.com OR from:e.linkedin.com",    True),
+    ("duolingo",    "Duolingo",             "from:duolingo.com",                            True),
+    # Inbox-targeted (off by default, enable with --include-inbox or --categories)
+    ("inbox-promo", "Inbox – Promotions",   "in:inbox category:promotions",                 False),
+    ("inbox-upd",   "Inbox – Updates",      "in:inbox category:updates",                    False),
+    ("inbox-mkt",   "Inbox – Marketing",    "in:inbox unsubscribe",                         False),
+    # Careful categories — off by default
+    ("travel",      "Travel",               "category:travel",                              False),
+    ("purchases",   "Purchases",            "category:purchases",                           False),
 ]
 
 # ── Safety exclusions appended to every query ─────────────────────────────────
-# Starred and Important emails are never touched regardless of category.
 SAFE_QUERY_EXCLUSIONS = "-is:starred -label:important -in:trash"
 
 
@@ -61,7 +67,7 @@ def authenticate():
             if not os.path.exists(creds_path):
                 raise FileNotFoundError(
                     "credentials.json not found.\n"
-                    "Follow the setup instructions in README.md to create it."
+                    "Follow setup instructions in README.md to create it."
                 )
             flow = InstalledAppFlow.from_client_secrets_file(creds_path, SCOPES)
             creds = flow.run_local_server(port=0)
@@ -113,7 +119,7 @@ def process_query(service, label, base_query, do_delete):
         return len(ids), 0
 
     trashed = 0
-    chunk_size = 1000  # batchModify API limit
+    chunk_size = 1000
     for i in range(0, len(ids), chunk_size):
         chunk = ids[i : i + chunk_size]
         trash_batch(service, chunk)
@@ -136,7 +142,44 @@ def main():
         action="store_true",
         help="Also clean promotional/marketing emails from the Primary inbox tab.",
     )
+    parser.add_argument(
+        "--categories",
+        nargs="+",
+        metavar="KEY",
+        help="Run only these specific categories (use --list-categories to see keys).",
+    )
+    parser.add_argument(
+        "--list-categories",
+        action="store_true",
+        help="Print all available category keys and exit.",
+    )
     args = parser.parse_args()
+
+    if args.list_categories:
+        print("\nAvailable categories:\n")
+        print(f"  {'KEY':<16} {'DEFAULT':<10} DESCRIPTION")
+        print(f"  {'-'*16} {'-'*10} {'-'*30}")
+        for key, label, _, default in ALL_CATEGORIES:
+            flag = "yes" if default else "no"
+            print(f"  {key:<16} {flag:<10} {label}")
+        print("\nPass keys to --categories to target specific ones, e.g.:")
+        print("  python gmail_cleanup.py --delete --categories social twitter linkedin")
+        return
+
+    # Build the list of categories to run
+    if args.categories:
+        key_set = set(args.categories)
+        selected = [(k, l, q, d) for k, l, q, d in ALL_CATEGORIES if k in key_set]
+        unknown = key_set - {k for k, *_ in ALL_CATEGORIES}
+        if unknown:
+            print(f"Unknown category keys: {', '.join(unknown)}")
+            print("Run with --list-categories to see valid keys.")
+            return
+    else:
+        selected = [(k, l, q, d) for k, l, q, d in ALL_CATEGORIES if d]
+        if args.include_inbox:
+            inbox_keys = {"inbox-promo", "inbox-upd", "inbox-mkt"}
+            selected += [(k, l, q, d) for k, l, q, d in ALL_CATEGORIES if k in inbox_keys]
 
     print("Authenticating with Gmail…")
     service = authenticate()
@@ -145,14 +188,10 @@ def main():
     if not args.delete:
         print("\n*** DRY RUN — no emails will be deleted. Pass --delete to actually delete. ***")
 
-    queries = list(DELETE_QUERIES)
-    if args.include_inbox:
-        queries += INBOX_QUERIES
-
     total_found = 0
     total_trashed = 0
 
-    for label, base_query in queries:
+    for key, label, base_query, _ in selected:
         found, trashed = process_query(service, label, base_query, args.delete)
         total_found += found
         total_trashed += trashed
@@ -166,8 +205,7 @@ def main():
     else:
         print(f"DRY RUN complete. Would trash ~{total_found:,} emails.")
         print("Run with --delete to actually trash them.")
-        if not args.include_inbox:
-            print("Run with --include-inbox to also clean the Primary inbox tab.")
+        print("\nTip: Run with --list-categories to see all available categories.")
 
 
 if __name__ == "__main__":
